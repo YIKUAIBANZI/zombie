@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>江湾县生存推演 · 城里还有人</title>
+<script id="town">
+const sites=[
+ ['西山果园',118,79, 44,8,1],['水厂',345,73, 3,90,2],['汽修厂',596,87, 6,5,13],['货运站',826,74, 33,14,5],
+ ['桂花里',130,240, 7,9,1],['老菜场',360,231, 65,14,2],['县医院',610,241, 6,19,2],['客运站',821,220, 13,9,1],
+ ['渔港',116,446, 42,6,2],['南堤村',348,429, 11,16,2],['五金街',601,454, 4,6,16],['水库营地',823,423, 10,54,1]
+]
+const roads=[[0,1],[0,4],[1,5],[1,2],[2,6],[2,3],[3,7],[4,5],[5,6],[6,7],[4,8],[6,10],[7,11],[8,9],[9,10],[10,11]]
+const goods=['口粮','水','工具'], jobs=['修车工','菜贩','护士','骑手','厨师','船工','学生','保安','会计','木工']
+const states=['健康','潜伏','丧尸','死亡']
+function roll(seed,t,id,tag){
+ let x=(seed^Math.imul(t+1,0x9e3779b1)^Math.imul(id+1,0x85ebca6b)^Math.imul(tag+1,0x27d4eb2f))>>>0
+ x=Math.imul(x^(x>>>16),0x7feb352d);x=Math.imul(x^(x>>>15),0x846ca68b)
+ return ((x^(x>>>16))>>>0)/4294967296
+}
+function routes(cut){
+ const adj=sites.map(()=>[])
+ for(const [a,b] of roads)if(!(cut&&a===6&&b===10)){adj[a].push(b);adj[b].push(a)}
+ const dist=adj.map((_,from)=>{
+  const d=adj.map(()=>Infinity),q=[from];d[from]=0
+  for(const u of q)for(const v of adj[u])if(!isFinite(d[v])){d[v]=d[u]+1;q.push(v)}
+  return d
+ })
+ return {adj,dist}
+}
+const network=[routes(false),routes(true)]
+function town(seed=42,initial=8){
+ const surnames='张邱孙赵钱陈吴胡杨王周郭马牛宋杜程董方雷郑李苏林',names=['远','小雨','海生','晴','文','会兰','良','敏','大川','小满','双','丹','小军','政','雪松','露','南','桂琴','家华','玉珍','晨','义','冬青','凯']
+ const w={seed,initial,t:0,cut:false,bell:0,stock:sites.map(a=>a.slice(3)),made:[0,0,0],used:[0,0,0],taken:[0,0,0],events:[],people:[],kills:0,turns:0,bites:0,loot:0,gifts:0}
+ const namesUsed=new Set()
+ for(let id=0;id<96;id++){
+  const r=k=>roll(seed,0,id,k),job=Math.floor(r(0)*jobs.length),home=Math.floor(r(1)*12)
+  let n=Math.floor(r(2)*576)
+  while(namesUsed.has(n))n=(n+1)%576
+  namesUsed.add(n)
+  const stats=[3,4,5,6,7].map(k=>1+Math.floor(r(k)*9))
+  if(job===7)stats[0]=Math.min(9,stats[0]+2)
+  if(job===3)stats[1]=Math.min(9,stats[1]+2)
+  const places=[home,...network[0].adj[home], Math.floor(r(8)*12),Math.floor(r(9)*12)]
+  w.people.push({id,name:surnames[Math.floor(n/24)]+names[n%24],job,home,at:home,stats,bag:[Math.floor(r(10)*3),Math.floor(r(11)*3),+(r(12)<(job===0||job===7 ? .65 : .14))],hp:4,
+   memory:Object.fromEntries(places.map(i=>[i,w.stock[i].slice()])),state:0,until:0,kills:0,need:[5+Math.floor(r(13)*7),2+Math.floor(r(14)*7)],goal:'观察四周',by:null})
+ }
+ const order=w.people.slice().sort((a,b)=>roll(seed,0,a.id,50)-roll(seed,0,b.id,50))
+ for(const p of order.slice(0,initial)){p.state=2;p.goal='寻找活人'}
+ w.total=balance(w)
+ return w
+}
+function balance(w){return goods.map((_,k)=>w.stock.reduce((a,b)=>a+b[k],0)+w.people.reduce((a,p)=>a+p.bag[k],0)+w.used[k]+w.taken[k]-w.made[k])}
+function record(w,kind,msg,...ids){w.events.push({t:w.t,kind,msg,ids})}
+function intervene(w,what){
+ if(what==='water'){let v=w.stock[1][1];w.taken[1]+=v;w.stock[1][1]=0;record(w,'干预','从水厂运走 '+v+' 份水，未在场的人还不知道。')}
+ if(what==='noise'){w.bell=6;record(w,'干预','汽修厂警报响起，持续六轮。')}
+ if(what==='bridge'){w.cut=!w.cut;record(w,'干预',w.cut?'老桥被封，去南岸要绕路。':'老桥通车。')}
+}
+function advance(w){
+ const t=++w.t,{adj,dist}=network[+w.cut],P=w.people, R=(p,k)=>roll(w.seed,t,p.id,k)
+ const at=p=>sites[p.at][0],alive=p=>p.state<2
+ const dropped=p=>{for(let i=0;i<3;i++){w.stock[p.at][i]+=p.bag[i];p.bag[i]=0}}
+ const order=P.filter(p=>p.state!==3).sort((a,b)=>R(a,20)-R(b,20))
+ for(const p of order){
+  if(p.state===1&&t>=p.until){p.state=2;w.turns++;record(w,'尸变',p.name+' 在'+at(p)+'尸变，背包还在身上。',p.id)}
+  if(!alive(p))continue
+  for(const k of [0,1])if(p.need[k]<=t){
+   if(p.bag[k]){p.bag[k]--;w.used[k]++;p.hp=Math.min(4,p.hp+0.25)}
+   else if(p.state===0)p.hp--
+   p.need[k]=t+(k===0?10:7)+(p.stats[2]>=7?1:0)
+  }
+  if(p.hp<=0){p.state=3;p.goal='断粮断水';dropped(p);record(w,'死亡',p.name+' 在'+at(p)+'因补给耗尽死亡，未感染。',p.id)}
+ }
+ const count=(i,type)=>P.filter(p=>p.at===i&&type(p)).length
+ for(const [i,k,cap] of [[0,0,8],[8,0,8],[1,1,10],[11,1,10]]){
+  if(t%2||!count(i,alive)||count(i,p=>p.state===2))continue
+  const n=Math.max(0,Math.min(cap,35-w.stock[i][k]))
+  w.stock[i][k]+=n;w.made[k]+=n
+  if(n)record(w,'补给',sites[i][0]+' 有人值守，补充 '+n+' 份'+goods[k]+'。')
+ }
+ const z=sites.map((_,i)=>count(i,p=>p.state===2)),h=sites.map((_,i)=>count(i,alive))
+ const go=(p,to)=>{const before=p.at;p.at=to;record(w,'移动',p.name+' 从'+sites[before][0]+'到'+at(p)+'，'+p.goal+'。',p.id)}
+ const next=(a,b)=>adj[a].find(i=>dist[i][b]<dist[a][b])
+ for(const p of order){
+  if(p.state===3)continue
+  const i=p.at,near=adj[i]
+  if(p.state===2){
+   p.goal='游荡'
+   if(h[i]&&(!w.bell||dist[i][2]>3||R(p,44)<.35)){p.goal='扑向活人';continue}
+   if(w.bell&&dist[i][2]<=3){
+    p.goal='追警报';if(i!==2)go(p,next(i,2));continue
+   }
+   const heard=near.filter(n=>h[n]>=3)
+   if(heard.length&&R(p,21)<.52){p.goal='追人声';go(p,heard[Math.floor(R(p,22)*heard.length)])}
+   else if(R(p,23)<.23)go(p,near[Math.floor(R(p,24)*near.length)])
+   continue
+  }
+  const [power,speed,endure,nerve,kind]=p.stats
+  p.memory[i]=w.stock[i].slice()
+  if(z[i]&&nerve+power*.35+2*p.bag[2]+Math.min(2,h[i]/4)<6+z[i]&&R(p,25)<.4+speed*.055){
+   p.goal='避开尸群';go(p,near.slice().sort((a,b)=>z[a]-z[b]||R(p,60+a)-R(p,60+b))[0]);continue
+  }
+  if(w.stock[i][0]+w.stock[i][1]===0&&t%3===0){
+   const hub=[0,1,8,11].filter(j=>!(j in p.memory))
+   if(hub.length)p.memory[hub[0]]=sites[hub[0]].slice(3)
+  }
+  const needs=[0,1].filter(k=>p.bag[k]===0).sort((a,b)=>p.need[a]-p.need[b])
+  if(!p.bag[2]&&nerve>=6)needs.push(2)
+  const k=needs[0]
+  if(k!==undefined){
+   if(w.stock[i][k]){
+    const qty=Math.min(w.stock[i][k],k===2?1:1+(endure>=4)+(kind<=3))
+    w.stock[i][k]-=qty;p.bag[k]+=qty;p.memory[i][k]=w.stock[i][k];w.loot++
+    p.goal='取走 '+qty+' 份'+goods[k];record(w,'搜集',p.name+' 在'+at(p)+p.goal+'，剩 '+w.stock[i][k]+'。',p.id);continue
+   }
+   const aim=Object.keys(p.memory).map(Number).filter(j=>p.memory[j][k]>0).sort((a,b)=>dist[i][a]-dist[i][b]||p.memory[b][k]-p.memory[a][k])[0]
+   const dest=aim===undefined?near.slice().sort((a,b)=>Number(a in p.memory)-Number(b in p.memory)||R(p,80+a)-R(p,80+b))[0]:next(i,aim)
+   p.goal='找'+goods[k]+(aim===undefined?'，探路':'，目标'+sites[aim][0])
+   if(dest!==undefined)go(p,dest)
+   continue
+  }
+  if(kind>=6&&R(p,26)<.7){
+   const friend=P.find(a=>alive(a)&&a.at===i&&a!==p&&[0,1].some(k=>p.bag[k]>=2&&!a.bag[k]))
+   if(friend){
+    const k=[0,1].find(k=>p.bag[k]>=2&&!friend.bag[k]);p.bag[k]--;friend.bag[k]++;w.gifts++
+    p.goal='分给'+friend.name+'一份'+goods[k];record(w,'互助',p.name+' 在'+at(p)+p.goal+'。',p.id,friend.id);continue
+   }
+  }
+  p.goal='留守';if(i!==p.home&&R(p,27)<.6){p.goal='带物资回家';go(p,next(i,p.home))}
+ }
+ if(w.bell)w.bell--
+ for(let i=0;i<sites.length;i++){
+  const live=order.filter(p=>alive(p)&&p.at===i),dead=order.filter(p=>p.state===2&&p.at===i)
+  const busy=new Set()
+  for(const a of dead){
+   if(!live.length)break
+   const v=live[Math.floor(R(a,28)*live.length)]
+   const backup=live.filter(p=>p!==v&&p.stats[4]>=6&&!busy.has(p.id))
+   const p=backup.length&&R(a,29)<.42?backup[0]:v
+   const chance=.022+.012*p.stats[0]+.007*p.stats[3]+.115*p.bag[2]+.012*Math.min(3,live.length-1)
+   if(!busy.has(p.id)&&R(a,30)<chance){
+    busy.add(p.id);a.state=3;a.goal='被'+p.name+'击杀';p.kills++;p.goal='反杀'+a.name;w.kills++;dropped(a)
+    if(p.bag[2]&&R(a,31)<.4){p.bag[2]--;w.used[2]++}
+    record(w,'反杀',p.name+(p!==v?' 替'+v.name+'挡了一下，':' ')+'在'+at(a)+'击杀了'+a.name+'。',p.id,a.id,v.id)
+   }else if(v.state===0&&R(a,32)<.42-.015*v.stats[1]){
+    v.state=1;v.by=a.id;v.until=t+3+Math.floor(R(v,33)*4);w.bites++
+    record(w,'咬伤',a.name+' 在'+at(a)+'咬伤'+v.name+'，后者仍能行动。',a.id,v.id)
+   }
+  }
+ }
+ return w
+}
+</script>
+<style>
+:root{--ink:#153f43;--blue:#2360aa;--rose:#a4322d;--gold:#965300;--green:#127358}
+*{box-sizing:border-box}body{margin:0;font:15px/1.55 "PingFang SC","Microsoft Yahei",sans-serif;color:var(--ink);background:#e9eee6}
+main{max-width:1490px;margin:auto;padding:18px 2.8vw}h1,h2,p{margin:0}h1{font-size:clamp(25px,3vw,40px);letter-spacing:-1.5px;line-height:1.2}h2{font-size:18px}small{font-size:13px;color:#476469}
+header,.line,.controls,.numbers,.actions,.people,.count{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+header,.line{justify-content:space-between}header{margin-bottom:15px}.controls{gap:6px}
+button,input,select{border:1px solid #a7bdb6;background:#f9fbf6;color:inherit;border-radius:5px;font:inherit;font-weight:600;padding:6px 11px;cursor:pointer}button:hover{border-color:var(--ink);background:#d9f2df}button:focus-visible{outline:3px solid #e89a12}button:disabled{opacity:.48;cursor:default}input{width:81px;padding:6px;font-variant-numeric:tabular-nums}#initial{width:53px}
+#play,#step{background:var(--ink);color:white}#play:hover,#step:hover{background:#28745e}.numbers{gap:1.7vw;padding:9px 14px;background:#153f43;color:white;border-radius:7px 7px 0 0}
+.numbers b{font:700 24px/1.1 ui-monospace,monospace;margin-left:4px}.numbers .time{margin-right:auto;font-size:16px;font-weight:750}.numbers .n0{color:#95efc3}.numbers .n1{color:#ffda7d}.numbers .n2{color:#ff9d91}.numbers .n3{color:#cbddd7}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 340px;border:1px solid #a7bdb6;background:#f9fbf6}
+.map{position:relative;align-self:center;isolation:isolate}.map svg{width:100%;display:block}.place{position:absolute;transform:translate(-50%,-50%);width:21.5%;padding:5px 3px;border:1px solid #79938a;border-radius:5px;line-height:1.35;background:#fffff8;box-shadow:0 3px 0 #224e4633}
+.place.sel{border-color:#156553;box-shadow:0 0 0 3px #196454}.place.hot{background:#fff0e4}.place .count{justify-content:center;gap:6px;font-size:clamp(11px,1.07vw,15px);margin:2px 0}.place small{font-size:clamp(10px,.95vw,13px);font-weight:500}.c0{color:var(--green)}.c1{color:var(--gold)}.c2{color:var(--rose)}.place b{font-size:clamp(13px,1.3vw,18px)}.actions{padding:10px 13px;border-top:1px solid #cad5ca;font-size:14px}.actions button{padding:5px 9px}.actions small{flex:1;min-width:150px}
+aside{border-left:1px solid #a7bdb6;padding:15px;display:flex;flex-direction:column;gap:9px}aside select{width:100%;font-size:14px}.people{gap:4px;max-height:102px;overflow:auto;align-content:flex-start}.people button{font-size:13px;padding:3px 6px}button.chosen{background:#153f43;color:white}.who{background:#ecf3ed;padding:10px;border-radius:4px;font-size:14px}.who b{font-size:17px}.who p{margin:4px 0}.history{font-size:13px;max-height:136px;overflow:auto}.history>div{padding:3px 0}.feed{padding:14px 16px;background:#f9fbf6;border:1px solid #a7bdb6;border-top:0}.feed select{font-size:13px}#list{display:grid;grid-template-columns:1fr 1fr;gap:0 20px;max-height:230px;overflow:auto}#list button{background:transparent;border:0;border-bottom:1px solid #d8e0d8;text-align:left;border-radius:0;font-size:14px;font-weight:500;padding:6px}#list button:hover{background:#e6f0e9}time{font-family:monospace;color:#536f72}details{margin-top:14px;font-size:14px}summary{cursor:pointer;font-weight:bold}
+@media(max-width:1080px){.layout{grid-template-columns:1fr}aside{border-left:0;border-top:1px solid #a7bdb6}.map .place b{font-size:17px}.place .count,.place small{font-size:14px}.numbers{gap:12px}.numbers b{font-size:20px}.numbers .time{margin-right:0}#list{grid-template-columns:1fr}}
+@media(max-width:680px){main{padding:10px}.controls{font-size:13px}button,input{padding:5px 7px}.numbers{font-size:12px;gap:5px 10px}.numbers b{font-size:16px}.numbers .time{width:100%;font-size:14px}.map svg{height:345px}.map .place{width:23.5%;padding:5px 0}.map .place b{font-size:14px}.map .place small{display:none}.map .place .count{font-size:11px;gap:2px;flex-wrap:wrap}.place .count span:last-child{width:100%}.actions{gap:5px}aside{padding:12px}.controls label{white-space:nowrap}}
+</style>
+<main>
+<header><div><h1>江湾县生存推演</h1><small>城里还有人　／　96 个独立身份 · 无玩家观察模式</small></div>
+<div class="controls">
+<label>种子 <input id="seed" type="number" min="0" max="999999" value="42"></label>
+<label>开局丧尸 <input type="number" id="initial" min="0" max="96" value="8"></label>
+<button id="reset">重置</button><button id="random">换一城</button><button id="step">走一轮</button><button id="play">自动推演</button><button id="jump">＋12 轮</button>
+</div></header>
+<div class="numbers" id="metrics"></div>
+<div class="layout">
+<section>
+<div class="map" id="map">
+<svg viewBox="0 0 950 534" preserveAspectRatio="none" aria-label="江湾县十二处聚落，河上三条过江路线">
+<defs>
+<pattern id="grid" patternUnits="userSpaceOnUse" width="26" height="26"><rect width="26" height="26" fill="#dbe5d6"/><path d="M26 0H0V26" fill="none" stroke="#97b5a0" stroke-width=".8"/></pattern>
+<pattern id="blocks" patternUnits="userSpaceOnUse" width="56" height="40" patternTransform="rotate(-11)"><rect width="50" height="36" rx="2" fill="#c2d0bc"/><rect x="4" y="5" width="17" height="26" fill="#afc2ac"/><rect x="24" y="14" width="22" height="17" fill="#b0bfae"/></pattern>
+</defs>
+<path fill="url(#grid)" d="M0 0H950V534H0Z"/>
+<path d="M0 0H395L260 160 0 217ZM950 310V534H700L741 387Z" fill="#abc9a6"/>
+<path d="M0 210L278 150 376 28 930 6 910 296 413 314 64 304ZM0 427L651 373 765 487 55 530Z" fill="url(#blocks)"/>
+<path d="M-20 333Q132 380 282 338T590 346 975 307" fill="none" stroke="#88bdc9" stroke-width="46"/>
+<path d="M-20 333Q132 380 282 338T590 346 975 307" fill="none" stroke="#d8faf7" stroke-width="2" stroke-dasharray="15 7"/>
+<g id="roads"></g>
+<g font-size="16" font-weight="700" fill="#234f58" text-anchor="middle"><text x="237" y="354">渡口</text><text id="bridgeLabel" x="532" y="345">老桥</text><text x="750" y="340">东堤桥</text></g>
+</svg></div>
+<div class="actions"><b>干预</b><button id="water">运走水厂存水</button><button id="noise">拉响汽修厂警报</button><button id="bridge">封老桥</button><small id="compare"></small></div>
+</section>
+<aside>
+<div class="line"><h2 id="location"></h2><small id="stock"></small></div>
+<div class="people" id="locals"></div>
+<select id="residents" aria-label="追踪全县任一居民"></select>
+<div id="profile" class="who"></div>
+<b>个人经历</b><div class="history" id="history"></div>
+</aside>
+</div>
+<section class="feed"><div class="line"><h2>县城见闻　<small>点一条记录追踪当事人</small></h2><select id="filter" aria-label="筛选记录"><option>要事</option><option>全部</option><option>搜集</option><option>反杀</option><option>互助</option><option>尸变</option><option>咬伤</option><option>补给</option><option>移动</option><option>死亡</option></select></div><div id="list"></div></section>
+<details><summary>怎样读这份推演</summary>
+<p>地点上绿、黄、红分别是健康者、潜伏者和活动丧尸，遗体计入总数。口粮、水、工具是当地公共物资，尸变保留背包，死亡掉落。开局丧尸从 96 个身份里抽，设置改完按重置。试试种子 8 和 42，各推 48 轮。</p>
+<p>每轮顺序为到期尸变、消耗、生产、感知与移动、交战。点地名能选中当地人。干预后右下方对照相同种子和时间的无干预县城。老桥关闭后西侧渡口和东堤桥仍可通行。每次推演至多 120 轮，重置清空当前实验。</p>
+<p>这是策划用的有限模型。地点内相遇用概率结算，潜伏期按轮简化。没有玩家角色、实时动作、联机、经济定价或正式游戏存档。所有人和地点均为虚构。</p>
+</details></main>
+<script>
+const $=id=>document.getElementById(id)
+let w,base,timer,place=5,tracked=0,changed=false
+const tag=(p)=>p.name+' · '+states[p.state]
+const snapshot=s=>states.map((_,k)=>s.people.filter(p=>p.state===k).length)
+const numbers=(s)=>goods.map((n,i)=>n+s[i]).join(' ')
+const fmt=e=>'<time>'+String(e.t).padStart(3,'0')+'</time> '+e.msg
+function show(){
+ const n=snapshot(w),b=snapshot(base)
+ $('metrics').innerHTML='<span class="time">第 '+w.t+' 轮　／　种子 '+w.seed+'</span>'+states.map((s,i)=>'<span class="n'+i+'">'+s+'<b>'+n[i]+'</b></span>').join('')+'<span>搜集 <b>'+w.loot+'</b></span><span>反杀 <b>'+w.kills+'</b></span><span>尸变 <b>'+w.turns+'</b></span><span>互助 <b>'+w.gifts+'</b></span>'
+ $('roads').innerHTML=roads.map(([u,v])=>{
+ const broken=u===6&&v===10&&w.cut
+ const d='M'+sites[u][1]+' '+sites[u][2]+'L'+sites[v][1]+' '+sites[v][2]
+ return '<path d="'+d+'" stroke="#889f90" stroke-width="11"/><path d="'+d+'" stroke="'+(broken?'#af3020':'#fff7df')+'" stroke-width="7" '+(broken?'stroke-dasharray="9 6"':'')+'/>'
+ }).join('')
+ $('bridgeLabel').textContent=w.cut?'封桥':'老桥'
+ sites.forEach(([name,x,y],i)=>{
+  const btn=$('loc'+i),pop=w.people.filter(p=>p.at===i),nums=snapshot({people:pop})
+  btn.className='place'+(place===i?' sel':'')+(nums[2]>nums[0]?' hot':'')
+  btn.innerHTML='<b>'+name+(i===2&&w.bell?' ！':'')+'</b><div class="count">'+['健','潜','尸'].map((s,k)=>'<span class="c'+k+'">'+s+nums[k]+'</span>').join('')+'</div><small>'+numbers(w.stock[i])+'</small>'
+ })
+ $('bridge').textContent=w.cut?'放通老桥':'封老桥'
+ $('water').disabled=!w.stock[1][1]
+ $('noise').disabled=w.bell>0
+ $('compare').textContent=changed?'未干预时，活人 '+(b[0]+b[1])+'、丧尸 '+b[2]+'。当前活人差 '+(n[0]+n[1]-b[0]-b[1])+' 人。':'点击地点看物资和居民。干预可与原城对照。'
+ $('stock').textContent=numbers(w.stock[place]);$('location').textContent=sites[place][0]
+ const locals=w.people.filter(p=>p.at===place&&p.state!==3)
+ $('locals').innerHTML=locals.map(p=>'<button data-who="'+p.id+'" class="'+(tracked===p.id?'chosen':'c'+p.state)+'">'+p.name+' '+states[p.state].slice(0,1)+'</button>').join('')||'没有活动居民'
+ const p=w.people[tracked]
+ $('profile').innerHTML='<b>'+tag(p)+'</b>　'+jobs[p.job]+' · '+sites[p.at][0]+'<p>家在'+sites[p.home][0]+'　'+p.goal+'</p>'+['力量','速度','耐力','胆量','善意'].map((s,k)=>s+p.stats[k]).join(' ')+'<br>'+numbers(p.bag)+'　反杀 '+p.kills+(p.by!==null?'<p>被'+w.people[p.by].name+'咬伤'+(p.state===1?'，'+(p.until-w.t)+' 轮后尸变':'')+'</p>':'')
+ $('residents').value=p.id
+ $('history').innerHTML=w.events.filter(e=>e.ids.includes(tracked)).reverse().slice(0,60).map(e=>'<div>'+fmt(e)+'</div>').join('')||'还没有经历。'
+ const f=$('filter').value
+ let ev=w.events.filter(e=>f==='全部'||(f==='要事'?!['移动','搜集','补给'].includes(e.kind):e.kind===f)).reverse().slice(0,60)
+ $('list').innerHTML=ev.map(e=>'<button '+(e.ids.length?'data-who="'+e.ids[0]+'"':'')+'>'+fmt(e)+'</button>').join('')||'暂无记录。按「自动推演」观察这座县城。'
+ $('step').disabled=$('jump').disabled=$('play').disabled=w.t>=120
+}
+function pause(){clearInterval(timer);timer=null;$('play').textContent='自动推演'}
+function reset(){
+ pause();changed=false
+ const read=(key,max)=>Math.min(max,Math.max(0,Math.floor(Number($(key).value)||0)))
+ const seed=read('seed',999999),z=read('initial',96)
+ $('seed').value=seed;$('initial').value=z
+ w=town(seed,z);base=town(seed,z)
+ $('residents').innerHTML=w.people.map(p=>'<option value="'+p.id+'">追踪 '+p.name+' · '+jobs[p.job]+' · '+sites[p.home][0]+'</option>').join('')
+ tracked=0;place=w.people[0].at;show()
+}
+function run(n){while(n--&&w.t<120){advance(w);advance(base)}place=w.people[tracked].at;if(w.t===120)pause();show()}
+function track(id){tracked=id;place=w.people[id].at;$('history').scrollTop=0;show()}
+sites.forEach(([name,x,y],i)=>{
+ const btn=document.createElement('button');btn.id='loc'+i;btn.style.left=x/9.5+'%';btn.style.top=y/5.34+'%'
+ btn.onclick=()=>{pause();place=i;const p=w.people.find(a=>a.at===i&&a.state!==3);if(p)tracked=p.id;show()}
+ $('map').append(btn)
+})
+$('list').onclick=$('locals').onclick=e=>{let b=e.target.closest('button[data-who]');if(b){pause();track(+b.dataset.who)}}
+$('residents').onchange=e=>{pause();track(+e.target.value)}
+$('filter').onchange=show
+$('reset').onclick=reset
+$('random').onclick=()=>{$('seed').value=Math.floor(Math.random()*1000000);reset()}
+$('step').onclick=()=>{pause();run(1)}
+$('play').onclick=()=>{if(timer)pause();else{$('play').textContent='暂停';timer=setInterval(()=>run(1),950)}}
+$('jump').onclick=()=>{pause();run(12)}
+for(let id of ['water','noise','bridge'])$(id).onclick=()=>{intervene(w,id);changed=true;show()}
+reset()
+</script>
+</html>
